@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#FFF9F5" />
+  <meta name="description" content="Coliz — registro de mamadas, sono e fraldas do recém-nascido." />
+  <title>Coliz — Monitor do Recém-Nascido</title>
+
+  <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+  <link rel="manifest" href="manifest.webmanifest" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fredoka:wght@600;700&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet" />
+
+  <link rel="stylesheet" href="style.css" />
+  <script src="firebase-config.js"></script>
+</head>
+<body>
+  <noscript><p style="padding:24px">O Coliz precisa de JavaScript para funcionar.</p></noscript>
+
+  <div class="app">
+
+    <!-- ===== CABEÇALHO ===== -->
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="brand">
+          <span class="logo-tile"><img src="logo.svg" alt="Coliz" width="40" height="40" /></span>
+          <span class="brand-text">
+            <span class="brand-name">Coliz</span>
+            <span id="header-baby-subtitle" class="brand-sub">Liz · 18 dias</span>
+          </span>
+        </div>
+
+        <div class="topbar-actions">
+          <button id="btn-toggle-theme" class="icon-btn" aria-label="Alternar modo noturno" title="Modo noturno">
+            <svg class="icon-moon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.79A9 9 0 1111.21 3 7 7 0 0021 12.79z"/></svg>
+            <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="5"/><path d="M12 1v2M12 21v2M4.22 4.22l1.42 1.42M18.36 18.36l1.42 1.42M1 12h2M21 12h2M4.22 19.78l1.42-1.42M18.36 5.64l1.42-1.42"/></svg>
+          </button>
+
+          <button id="btn-open-profile" class="avatar-btn" aria-label="Perfil do bebê e conta Google">
+            <span id="header-avatar-box" class="avatar"></span>
+            <span id="cloud-status-badge" class="cloud-badge" title="Salvando neste aparelho"></span>
+          </button>
+        </div>
+      </div>
+
+      <div class="clockbar">
+        <span class="pulse-dot" aria-hidden="true"></span>
+        <span id="live-local-clock" class="clock-text">--:-- • Horário local</span>
+        <span id="clock-sync-label" class="clock-label">Sincronizado</span>
+      </div>
+
+      <div class="chips">
+        <div class="chip">
+          <span class="chip-label">🍼 Última mamada</span>
+          <span id="chip-last-feed" class="chip-value">—</span>
+        </div>
+        <div class="chip">
+          <span id="chip-sleep-label" class="chip-label">☀️ Janela de sono</span>
+          <span id="chip-sleep-window" class="chip-value">—</span>
+        </div>
+      </div>
+    </header>
+
+    <!-- ===== CONTEÚDO ===== -->
+    <main class="content">
+
+      <!-- ABA: HOJE -->
+      <section id="tab-today" class="tab">
+
+        <!-- Amamentação -->
+        <article class="card">
+          <div class="card-head">
+            <span class="card-icon fox">🍼</span>
+            <div class="card-titles">
+              <h2>Amamentação</h2>
+              <p id="last-breast-indicator" class="muted">Último: —</p>
+            </div>
+            <button id="btn-manual-feed" class="pill-btn fox">+ Esqueci de anotar</button>
+          </div>
+
+          <div class="seg" role="group" aria-label="Tipo de mamada">
+            <button class="seg-btn" data-feed-side="Peito Esquerdo">
+              Peito Esq.<span id="badge-last-left" class="seg-badge" hidden>Último</span>
+            </button>
+            <button class="seg-btn" data-feed-side="Peito Direito">
+              Peito Dir.<span id="badge-last-right" class="seg-badge" hidden>Último</span>
+            </button>
+            <button class="seg-btn" data-feed-side="Mamadeira">Mamadeira</button>
+          </div>
+
+          <div id="bottle-ml-wrapper" class="inline-field" hidden>
+            <label for="input-bottle-ml">Quantidade (ml)</label>
+            <span><input id="input-bottle-ml" type="number" inputmode="numeric" min="0" max="500" placeholder="ex: 60" /> ml</span>
+          </div>
+
+          <div class="timer-box">
+            <div id="feed-timer-display" class="timer">00:00</div>
+            <p id="feed-timer-status" class="timer-status"></p>
+            <button id="btn-adjust-feed-start" class="link-btn" hidden>Ajustar horário de início</button>
+          </div>
+
+          <div id="feed-controls-idle">
+            <button id="btn-feed-start" class="btn fox block">
+              <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+              Iniciar mamada
+            </button>
+          </div>
+          <div id="feed-controls-active" class="btn-row" hidden>
+            <button id="btn-feed-pause" class="btn soft">Pausar</button>
+            <button id="btn-feed-finish" class="btn petrol">Finalizar</button>
+          </div>
+        </article>
+
+        <!-- Sono -->
+        <article class="card">
+          <div class="card-head">
+            <span class="card-icon petrol">🌙</span>
+            <div class="card-titles">
+              <h2>Sono do bebê</h2>
+              <p class="muted">Captura a hora local automaticamente</p>
+            </div>
+            <button id="btn-manual-sleep" class="pill-btn petrol">+ Esqueci de anotar</button>
+          </div>
+
+          <div class="timer-box">
+            <div id="sleep-timer-display" class="timer">00:00:00</div>
+            <p id="sleep-timer-status" class="timer-status"></p>
+            <button id="btn-adjust-sleep-start" class="link-btn" hidden>Ajustar horário de início</button>
+          </div>
+
+          <button id="btn-sleep-toggle" class="btn petrol block">Iniciar sono</button>
+        </article>
+
+        <!-- Fraldas -->
+        <article class="card">
+          <div class="card-head">
+            <span class="card-icon fox">🧷</span>
+            <div class="card-titles">
+              <h2>Fraldas hoje</h2>
+              <p id="diaper-today-summary" class="muted">0 trocas</p>
+            </div>
+            <button id="btn-manual-diaper" class="pill-btn fox">+ Esqueci de anotar</button>
+          </div>
+
+          <div class="grid-3">
+            <button class="tile tile-xixi" data-diaper="Xixi">
+              <span class="tile-emoji">💧</span><span class="tile-name">Xixi</span>
+              <span id="count-xixi" class="tile-count">0</span>
+            </button>
+            <button class="tile tile-coco" data-diaper="Cocô">
+              <span class="tile-emoji">💩</span><span class="tile-name">Cocô</span>
+              <span id="count-coco" class="tile-count">0</span>
+            </button>
+            <button class="tile tile-mista" data-diaper="Mista">
+              <span class="tile-emoji">💧💩</span><span class="tile-name">Mista</span>
+              <span id="count-mista" class="tile-count">0</span>
+            </button>
+          </div>
+        </article>
+
+        <!-- Água da mamãe -->
+        <article class="card card-tint">
+          <div class="card-head">
+            <span class="card-icon plain">🥤</span>
+            <div class="card-titles">
+              <h2>Água da mamãe</h2>
+              <p class="muted">Copos de 250 ml · meta: 8 copos (2 L)</p>
+            </div>
+            <div class="stepper">
+              <button id="btn-water-minus" class="step-btn" aria-label="Remover 1 copo">−</button>
+              <button id="btn-water-plus" class="step-btn plus">+1 copo</button>
+            </div>
+          </div>
+          <div class="progress-row">
+            <div class="progress"><div id="water-progress-bar" class="progress-fill"></div></div>
+            <span id="water-count-label" class="progress-label">0/8</span>
+          </div>
+        </article>
+
+        <!-- Cuidados extras -->
+        <article class="card">
+          <h2 class="card-heading">Cuidados extras &amp; notas</h2>
+          <div class="grid-4">
+            <button class="tile small" data-extra="Banho"><span class="tile-emoji">🛁</span><span class="tile-name">Banho</span></button>
+            <button class="tile small" data-extra="Vitamina"><span class="tile-emoji">💊</span><span class="tile-name">Vitamina</span></button>
+            <button class="tile small" data-extra="Cólica"><span class="tile-emoji">😢</span><span class="tile-name">Cólica</span></button>
+            <button class="tile small" data-extra="Nota"><span class="tile-emoji">📝</span><span class="tile-name">Nota</span></button>
+          </div>
+        </article>
+
+        <!-- Atividades -->
+        <article class="card">
+          <div class="card-head">
+            <h2 class="card-heading flush">Atividades de hoje</h2>
+            <span id="today-events-count" class="muted">0 registros</span>
+          </div>
+          <div id="today-activity-list" class="list"></div>
+        </article>
+      </section>
+
+      <!-- ABA: ANÁLISE -->
+      <section id="tab-analysis" class="tab" hidden>
+        <div class="section-head">
+          <h2>Análise do dia</h2>
+          <input id="analysis-date-picker" class="date-input" type="date" aria-label="Data da análise" />
+        </div>
+
+        <div class="stat-grid">
+          <div class="stat"><span class="stat-label">🍼 Mamadas</span><strong id="stat-feeds-count">0</strong><span id="stat-feeds-duration" class="muted">0 min no total</span></div>
+          <div class="stat"><span class="stat-label">🌙 Sono total</span><strong id="stat-sleep-duration">0 min</strong><span id="stat-sleep-count" class="muted">0 sonecas</span></div>
+          <div class="stat"><span class="stat-label">🧷 Fraldas</span><strong id="stat-diapers-total">0</strong><span id="stat-diapers-detail" class="muted">0 xixi · 0 cocô</span></div>
+          <div class="stat"><span class="stat-label">⏱️ Intervalo médio</span><strong id="stat-feed-interval">—</strong><span class="muted">entre mamadas</span></div>
+        </div>
+
+        <article class="card">
+          <div class="card-head">
+            <h3 class="card-heading flush">Ritmo das 24h</h3>
+            <div class="legend">
+              <span><i class="dot sleep"></i>Sono</span>
+              <span><i class="dot feed"></i>Mamada</span>
+              <span><i class="dot diaper"></i>Fralda</span>
+            </div>
+          </div>
+          <div id="chart-24h-container"></div>
+        </article>
+
+        <article class="card card-tint">
+          <div class="card-head">
+            <span class="card-icon plain">🧡</span>
+            <h3 class="card-heading flush">Como está o ritmo do dia</h3>
+          </div>
+          <div id="analysis-insights" class="insights"></div>
+          <p class="disclaimer">Esta análise é um apoio acolhedor baseado nos seus registros e não substitui a orientação do pediatra.</p>
+        </article>
+      </section>
+
+      <!-- ABA: RELATÓRIO -->
+      <section id="tab-report" class="tab" hidden>
+        <div class="section-head column">
+          <h2>Relatório diário</h2>
+          <div class="btn-row tight">
+            <button id="btn-report-today" class="chip-btn">Hoje</button>
+            <button id="btn-report-yesterday" class="chip-btn">Ontem</button>
+            <input id="report-date-picker" class="date-input grow" type="date" aria-label="Data do relatório" />
+          </div>
+        </div>
+
+        <button id="btn-copy-report" class="btn fox block">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 01-2-2V4a2 2 0 012-2h9a2 2 0 012 2v1"/></svg>
+          Copiar relatório para pediatra / WhatsApp
+        </button>
+
+        <article id="report-summary-card" class="card"></article>
+
+        <article class="card">
+          <h3 class="card-heading">Linha do tempo do dia</h3>
+          <div id="report-timeline" class="timeline"></div>
+        </article>
+      </section>
+    </main>
+
+    <!-- ===== NAVEGAÇÃO ===== -->
+    <nav class="bottom-nav" aria-label="Seções">
+      <button class="nav-btn" data-tab="today">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11l9-8 9 8"/><path d="M5 10v10a1 1 0 001 1h4v-6h4v6h4a1 1 0 001-1V10"/></svg>
+        <span>Hoje</span>
+      </button>
+      <button class="nav-btn" data-tab="analysis">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+        <span>Análise</span>
+      </button>
+      <button class="nav-btn" data-tab="report">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>
+        <span>Relatório</span>
+      </button>
+    </nav>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="modal-backdrop" class="modal-backdrop" hidden>
+    <div id="modal-content" class="modal" role="dialog" aria-modal="true"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

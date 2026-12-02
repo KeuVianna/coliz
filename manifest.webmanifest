@@ -1,0 +1,10 @@
+{
+  "name": "Coliz — Monitor do Recém-Nascido",
+  "short_name": "Coliz",
+  "start_url": "./",
+  "display": "standalone",
+  "background_color": "#FFF9F5",
+  "theme_color": "#E87A48",
+  "lang": "pt-BR",
+  "icons": [{ "src": "favicon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}
