@@ -45,9 +45,9 @@ const fmtHHMMSS = (ms) => {
 };
 const fmtAgo = (ms) => (ms < 60000 ? 'agora há pouco' : `há ${fmtDuration(ms)}`);
 
-function babyAgeLabel(birthStr) {
+function babyAgeLabel(birthStr, refStr) {
   if (!birthStr) return '';
-  const birth = parseDate(birthStr), now = new Date();
+  const birth = parseDate(birthStr), now = refStr ? parseDate(refStr) : new Date();
   const days = Math.floor((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - birth) / DAY_MS);
   if (days < 0) return 'ainda não nasceu 💛';
   if (days === 0) return 'nasceu hoje';
@@ -89,18 +89,55 @@ const evDuration = (ev) => (ev.durMs != null ? ev.durMs : Math.max(0, ev.endTime
 // ==========================================================
 const KEY = 'coliz_app_data_v3';     // mesma chave da versão anterior: não perde dados já salvos
 const PREF_KEY = 'coliz_prefs_v1';   // preferências deste aparelho (tema, aba, permissão da nuvem)
-const SYNC_FIELDS = ['babyName', 'babyBirthDate', 'babyPhoto', 'events', 'waterByDate', 'activeFeed', 'activeSleep'];
+const SYNC_FIELDS = ['babies', 'activeBabyId', 'events', 'growth', 'health', 'waterByDate', 'activeFeeds', 'activeSleeps'];
+const LEGACY_BABY_ID = 'baby-1';     // id fixo: dados antigos (local e nuvem) viram o MESMO bebê ao migrar
+
+const newBaby = (o = {}) => ({
+  id: o.id || uid(), name: 'Bebê', birthDate: dateStr(Date.now()), photo: null,
+  sex: null, gestWeeks: 40, gestDays: 0, ...o,
+});
 
 const defaultState = () => ({
-  babyName: 'Liz',
-  babyBirthDate: offsetDateStr(-18),
-  babyPhoto: null,
-  events: [],
-  waterByDate: {},
-  activeFeed: null,
-  activeSleep: null,
+  babies: [newBaby({ id: LEGACY_BABY_ID, name: 'Liz', birthDate: offsetDateStr(-18), sex: 'F' })],
+  activeBabyId: LEGACY_BABY_ID,
+  events: [],          // cada evento tem babyId
+  growth: [],          // medidas: { id, babyId, date, weightKg, lengthCm, headCm, note }
+  health: [],          // alergias e doenças: { id, babyId, kind, name, date, endDate, severity, note }
+  waterByDate: {},     // água da mamãe (não é por bebê)
+  activeFeeds: {},     // mamada em andamento, por babyId
+  activeSleeps: {},    // sono em andamento, por babyId
   updatedAt: 0,
 });
+
+// Aceita dados em qualquer versão (antiga com 1 bebê, nuvem, backup) e devolve o formato atual.
+function normalizeData(p) {
+  p = p || {};
+  const out = {};
+  let babies = Array.isArray(p.babies) ? p.babies.filter((b) => b && b.id).map((b) => newBaby(b)) : [];
+  const legacy = !babies.length && (p.babyName !== undefined || p.babyBirthDate !== undefined);
+  if (legacy) {
+    babies = [newBaby({
+      id: LEGACY_BABY_ID, name: p.babyName || 'Bebê', birthDate: p.babyBirthDate || dateStr(Date.now()),
+      photo: p.babyPhoto || null,
+    })];
+  }
+  if (!babies.length) babies = defaultState().babies;
+  out.babies = babies;
+  const first = babies[0].id;
+  out.activeBabyId = babies.some((b) => b.id === p.activeBabyId) ? p.activeBabyId : first;
+  const ids = new Set(babies.map((b) => b.id));
+  const own = (arr) => (Array.isArray(arr) ? arr : [])
+    .filter((x) => x && x.id).map((x) => (ids.has(x.babyId) ? x : { ...x, babyId: first }));
+  out.events = own(p.events);
+  out.growth = own(p.growth);
+  out.health = own(p.health);
+  out.waterByDate = p.waterByDate && typeof p.waterByDate === 'object' ? p.waterByDate : {};
+  out.activeFeeds = { ...(p.activeFeeds || {}) };
+  out.activeSleeps = { ...(p.activeSleeps || {}) };
+  if (p.activeFeed) out.activeFeeds[first] = p.activeFeed;      // formato antigo
+  if (p.activeSleep) out.activeSleeps[first] = p.activeSleep;
+  return out;
+}
 
 function loadState() {
   const base = defaultState();
@@ -108,11 +145,8 @@ function loadState() {
     const raw = localStorage.getItem(KEY);
     if (!raw) return base;
     const p = JSON.parse(raw);
-    const st = { ...base };
-    SYNC_FIELDS.forEach((k) => { if (p[k] !== undefined) st[k] = p[k]; });
+    const st = { ...base, ...normalizeData(p) };
     st.updatedAt = Number(p.updatedAt) || 0;
-    if (!Array.isArray(st.events)) st.events = [];
-    if (!st.waterByDate || typeof st.waterByDate !== 'object') st.waterByDate = {};
     st._legacyDark = p.darkMode === true;
     return st;
   } catch (e) {
@@ -133,10 +167,22 @@ const prefs = loadPrefs();
 if (prefs.theme === null && state._legacyDark) prefs.theme = 'dark';
 delete state._legacyDark;
 
+// ----- Bebê ativo e dados dele -----
+const curBaby = () => state.babies.find((b) => b.id === state.activeBabyId) || state.babies[0];
+const babyEvents = () => state.events.filter((e) => e.babyId === curBaby().id);
+const babyGrowth = () => state.growth.filter((g) => g.babyId === curBaby().id);
+const babyHealth = () => state.health.filter((h) => h.babyId === curBaby().id);
+const curFeed = () => state.activeFeeds[curBaby().id] || null;
+const curSleep = () => state.activeSleeps[curBaby().id] || null;
+const setCurFeed = (v) => { if (v) state.activeFeeds[curBaby().id] = v; else delete state.activeFeeds[curBaby().id]; };
+const setCurSleep = (v) => { if (v) state.activeSleeps[curBaby().id] = v; else delete state.activeSleeps[curBaby().id]; };
+const babyName = (b = curBaby()) => b.name || 'Bebê';
+
 const ui = {
   side: 'Peito Esquerdo',
   analysisDate: dateStr(Date.now()),
   reportDate: dateStr(Date.now()),
+  gMetric: 'weight',
 };
 let storageWarned = false;
 
@@ -273,9 +319,9 @@ const cloud = {
     if (snap.metadata.hasPendingWrites || !snap.exists()) return;
     const remote = snap.data();
     if (remote && remote.data && (remote.updatedAt || 0) > state.updatedAt) {
-      SYNC_FIELDS.forEach((k) => { if (remote.data[k] !== undefined) state[k] = remote.data[k]; });
-      if (!Array.isArray(state.events)) state.events = [];
-      state.waterByDate = state.waterByDate || {};
+      const keep = state.activeBabyId;
+      Object.assign(state, normalizeData(remote.data));
+      if (state.babies.some((b) => b.id === keep)) state.activeBabyId = keep;   // cada aparelho mostra o bebê que escolheu
       state.updatedAt = remote.updatedAt;
       persistLocal();
       renderAll();
@@ -306,20 +352,26 @@ const cloud = {
 
 // Junta o que veio da nuvem com o que já existe no aparelho (primeira conexão)
 function mergeRemote(remote) {
-  const rd = remote.data || {};
+  const rd = normalizeData(remote.data || {});
   const remoteNewer = (remote.updatedAt || 0) > (state.updatedAt || 0);
-  const map = new Map();
-  const ordered = remoteNewer ? [state.events, rd.events || []] : [rd.events || [], state.events];
-  ordered.forEach((arr) => arr.forEach((ev) => { if (ev && ev.id) map.set(ev.id, ev); }));
-  const water = { ...(rd.waterByDate || {}) };
+  const union = (mine, theirs) => {
+    const map = new Map();
+    (remoteNewer ? [mine, theirs] : [theirs, mine]).forEach((arr) => arr.forEach((x) => { if (x && x.id) map.set(x.id, x); }));
+    return [...map.values()];
+  };
+  const pristine = !state.updatedAt;          // aparelho novo (só o bebê de exemplo): usa os bebês da nuvem
+  state.babies = pristine ? rd.babies : union(state.babies, rd.babies);
+  if (pristine || !state.babies.some((b) => b.id === state.activeBabyId)) state.activeBabyId = rd.activeBabyId;
+  state.events = union(state.events, rd.events).sort((a, b) => a.startTime - b.startTime);
+  state.growth = union(state.growth, rd.growth);
+  state.health = union(state.health, rd.health);
+  const water = { ...rd.waterByDate };
   Object.entries(state.waterByDate || {}).forEach(([d, n]) => { water[d] = Math.max(water[d] || 0, n || 0); });
-  if (remoteNewer) {
-    ['babyName', 'babyBirthDate', 'babyPhoto', 'activeFeed', 'activeSleep'].forEach((k) => {
-      if (rd[k] !== undefined) state[k] = rd[k];
-    });
-  }
-  state.events = [...map.values()].sort((a, b) => a.startTime - b.startTime);
   state.waterByDate = water;
+  if (remoteNewer) {
+    state.activeFeeds = rd.activeFeeds;
+    state.activeSleeps = rd.activeSleeps;
+  }
   state.updatedAt = Math.max(state.updatedAt || 0, remote.updatedAt || 0);
   persistLocal();
 }
@@ -364,10 +416,10 @@ const isModalOpen = () => !$('modal-backdrop').hidden;
 function dayStats(dStr) {
   const [s, e] = dayRange(dStr);
   const byStart = (a, b) => a.startTime - b.startTime;
-  const evs = state.events.filter((ev) => ev.startTime >= s && ev.startTime < e).sort(byStart);
+  const evs = babyEvents().filter((ev) => ev.startTime >= s && ev.startTime < e).sort(byStart);
   const feeds = evs.filter((x) => x.type === 'feed');
   const diapers = evs.filter((x) => x.type === 'diaper');
-  const sleeps = state.events.filter((x) => x.type === 'sleep' && x.endTime > s && x.startTime < e).sort(byStart);
+  const sleeps = babyEvents().filter((x) => x.type === 'sleep' && x.endTime > s && x.startTime < e).sort(byStart);
   const sleepMs = sleeps.reduce((sum, x) => sum + Math.max(0, Math.min(x.endTime, e) - Math.max(x.startTime, s)), 0);
   const longestSleep = sleeps.reduce((m, x) => Math.max(m, Math.min(x.endTime, e) - Math.max(x.startTime, s)), 0);
   const feedMs = feeds.reduce((sum, x) => sum + evDuration(x), 0);
@@ -428,25 +480,26 @@ function renderCloudBadge() {
 
 function renderAvatar() {
   const box = $('header-avatar-box');
-  const initial = esc((state.babyName || 'B').trim().charAt(0).toUpperCase() || 'B');
-  box.innerHTML = state.babyPhoto ? `<img src="${esc(state.babyPhoto)}" alt="Foto de ${esc(state.babyName)}" />` : initial;
+  const b = curBaby();
+  const initial = esc(babyName(b).trim().charAt(0).toUpperCase() || 'B');
+  box.innerHTML = b.photo ? `<img src="${esc(b.photo)}" alt="Foto de ${esc(babyName(b))}" />` : initial;
 }
 
 function renderHeader() {
   const tz = (() => { try { const z = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; return z.split('/').pop().replace(/_/g, ' '); } catch (e) { return ''; } })();
   $('live-local-clock').textContent = `${fmtTime(Date.now())} • Horário local${tz ? ` (${tz})` : ''}`;
-  $('header-baby-subtitle').textContent = `${state.babyName || 'Bebê'} · ${babyAgeLabel(state.babyBirthDate)}`;
+  $('header-baby-subtitle').textContent = `${babyName()} · ${babyAgeLabel(curBaby().birthDate)}`;
 
   // Última mamada
-  const lastFeed = [...state.events].filter((e) => e.type === 'feed').sort((a, b) => b.startTime - a.startTime)[0];
-  $('chip-last-feed').textContent = state.activeFeed ? 'Mamando agora 💛'
+  const lastFeed = babyEvents().filter((e) => e.type === 'feed').sort((a, b) => b.startTime - a.startTime)[0];
+  $('chip-last-feed').textContent = curFeed() ? 'Mamando agora 💛'
     : lastFeed ? fmtAgo(Date.now() - lastFeed.startTime) : '—';
 
   // Janela de sono: tempo dormindo ou acordado
-  const lastSleep = [...state.events].filter((e) => e.type === 'sleep').sort((a, b) => b.endTime - a.endTime)[0];
-  if (state.activeSleep) {
+  const lastSleep = babyEvents().filter((e) => e.type === 'sleep').sort((a, b) => b.endTime - a.endTime)[0];
+  if (curSleep()) {
     $('chip-sleep-label').textContent = '🌙 Dormindo';
-    $('chip-sleep-window').textContent = fmtDuration(Date.now() - state.activeSleep.startTime);
+    $('chip-sleep-window').textContent = fmtDuration(Date.now() - curSleep().startTime);
   } else {
     $('chip-sleep-label').textContent = '☀️ Acordado';
     $('chip-sleep-window').textContent = lastSleep ? fmtDuration(Math.max(0, Date.now() - lastSleep.endTime)) : '—';
@@ -454,13 +507,13 @@ function renderHeader() {
 }
 
 function feedElapsed() {
-  const f = state.activeFeed;
+  const f = curFeed();
   if (!f) return 0;
   return f.accumulatedMs + (f.isPaused ? 0 : Date.now() - f.lastResumeTime);
 }
 
 function renderFeedCard() {
-  const active = state.activeFeed;
+  const active = curFeed();
   const side = active ? active.side : ui.side;
 
   document.querySelectorAll('.seg-btn').forEach((b) => {
@@ -468,13 +521,13 @@ function renderFeedCard() {
     b.disabled = !!active;
   });
 
-  const breastFeeds = state.events.filter((e) => e.type === 'feed' && e.detail !== 'Mamadeira')
+  const breastFeeds = babyEvents().filter((e) => e.type === 'feed' && e.detail !== 'Mamadeira')
     .sort((a, b) => b.startTime - a.startTime);
   const last = breastFeeds[0];
   $('badge-last-left').hidden = !(last && last.detail === 'Peito Esquerdo');
   $('badge-last-right').hidden = !(last && last.detail === 'Peito Direito');
 
-  const anyFeed = [...state.events].filter((e) => e.type === 'feed').sort((a, b) => b.startTime - a.startTime)[0];
+  const anyFeed = babyEvents().filter((e) => e.type === 'feed').sort((a, b) => b.startTime - a.startTime)[0];
   $('last-breast-indicator').textContent = anyFeed
     ? `Último: ${anyFeed.detail} · ${fmtTime(anyFeed.startTime)}` : 'Último: —';
 
@@ -483,7 +536,7 @@ function renderFeedCard() {
 
 function renderTimers() {
   // Mamada
-  const f = state.activeFeed;
+  const f = curFeed();
   const status = $('feed-timer-status');
   $('feed-timer-display').textContent = fmtMMSS(feedElapsed());
   $('feed-controls-idle').hidden = !!f;
@@ -502,7 +555,7 @@ function renderTimers() {
   }
 
   // Sono
-  const s = state.activeSleep;
+  const s = curSleep();
   const sStatus = $('sleep-timer-status');
   const btn = $('btn-sleep-toggle');
   $('sleep-timer-display').textContent = s ? fmtHHMMSS(Date.now() - s.startTime) : '00:00:00';
@@ -597,8 +650,8 @@ function buildChart(dStr, st) {
 
 function buildInsights(dStr, st) {
   const isToday = dStr === dateStr(Date.now());
-  const age = babyAgeDays(state.babyBirthDate);
-  const name = esc(state.babyName || 'o bebê');
+  const age = babyAgeDays(curBaby().birthDate);
+  const name = esc(curBaby().name || 'o bebê');
   const out = [];
 
   if (!st.evs.length && !st.sleeps.length) {
@@ -654,16 +707,17 @@ function renderAnalysis() {
 // ----- Relatório -----
 function buildReportText(dStr) {
   const st = dayStats(dStr);
-  const name = state.babyName || 'Bebê';
+  const name = babyName();
   const lines = [
     `🦊 *Coliz — Relatório de ${name}*`,
-    `📅 ${fmtDateBR(dStr)} · ${babyAgeLabel(state.babyBirthDate)}`,
+    `📅 ${fmtDateBR(dStr)} · ${babyAgeLabel(curBaby().birthDate, dStr)}`,
     '',
     `🍼 Mamadas: ${st.feeds.length}${st.feeds.length ? ` (${fmtDuration(st.feedMs)} no total${st.avgInterval ? `, a cada ~${fmtDuration(st.avgInterval)}` : ''})` : ''}`,
   ];
   if (st.bottleMl) lines.push(`   Mamadeira: ${st.bottleMl} ml`);
   lines.push(`🌙 Sono: ${fmtDuration(st.sleepMs)} em ${st.sleeps.length} ${st.sleeps.length === 1 ? 'período' : 'períodos'}`);
   lines.push(`🧷 Fraldas: ${st.diapers.length} (${st.xixi} xixi · ${st.coco} cocô · ${st.mista} mista)`);
+  growthSummaryText().forEach((l) => lines.push(l));
   lines.push('', '*Linha do tempo*');
   if (!st.evs.length) lines.push('Sem registros.');
   st.evs.forEach((ev) => {
@@ -684,8 +738,8 @@ function renderReport() {
     <div class="report-head">
       <img src="logo.svg" alt="" />
       <div>
-        <h3>${esc(state.babyName || 'Bebê')}</h3>
-        <span class="muted">${fmtDateBR(dStr)} · ${esc(babyAgeLabel(state.babyBirthDate))}</span>
+        <h3>${esc(babyName())}</h3>
+        <span class="muted">${fmtDateBR(dStr)} · ${esc(babyAgeLabel(curBaby().birthDate, dStr))}</span>
       </div>
     </div>
     <div class="report-rows">
@@ -718,7 +772,8 @@ function renderReport() {
 }
 
 function renderTabs() {
-  ['today', 'analysis', 'report'].forEach((t) => { $(`tab-${t}`).hidden = prefs.tab !== t; });
+  if (!$(`tab-${prefs.tab}`)) prefs.tab = 'today';
+  ['today', 'analysis', 'growth', 'report'].forEach((t) => { $(`tab-${t}`).hidden = prefs.tab !== t; });
   document.querySelectorAll('.nav-btn').forEach((b) => {
     const on = b.dataset.tab === prefs.tab;
     b.classList.toggle('is-active', on);
@@ -727,22 +782,22 @@ function renderTabs() {
 }
 
 function renderAll() {
-  renderAvatar(); renderHeader(); renderCloudBadge(); renderFeedCard(); renderTimers();
-  renderToday(); renderAnalysis(); renderReport(); renderTabs();
+  renderBabySwitcher(); renderAvatar(); renderHeader(); renderCloudBadge(); renderFeedCard(); renderTimers();
+  renderToday(); renderAnalysis(); renderReport(); renderGrowth(); renderTabs();
 }
 
 // ==========================================================
 // AÇÕES
 // ==========================================================
 function startFeed() {
-  if (state.activeFeed) return;
+  if (curFeed()) return;
   const now = Date.now();
-  state.activeFeed = { startTime: now, side: ui.side, isPaused: false, accumulatedMs: 0, lastResumeTime: now };
+  setCurFeed({ startTime: now, side: ui.side, isPaused: false, accumulatedMs: 0, lastResumeTime: now });
   save(); renderAll();
 }
 
 function togglePauseFeed() {
-  const f = state.activeFeed;
+  const f = curFeed();
   if (!f) return;
   const now = Date.now();
   if (f.isPaused) { f.isPaused = false; f.lastResumeTime = now; }
@@ -751,25 +806,25 @@ function togglePauseFeed() {
 }
 
 function finishFeed() {
-  const f = state.activeFeed;
+  const f = curFeed();
   if (!f) return;
   const elapsed = feedElapsed();
   const ml = f.side === 'Mamadeira' ? (parseInt($('input-bottle-ml').value, 10) || null) : null;
-  state.events.push({ id: uid(), type: 'feed', startTime: f.startTime, endTime: Date.now(), durMs: elapsed, detail: f.side, ml });
-  state.activeFeed = null;
+  state.events.push({ id: uid(), babyId: curBaby().id, type: 'feed', startTime: f.startTime, endTime: Date.now(), durMs: elapsed, detail: f.side, ml });
+  setCurFeed(null);
   $('input-bottle-ml').value = '';
   save(); renderAll();
   toast(`Mamada de ${fmtDuration(elapsed)} registrada 💛`);
 }
 
 function toggleSleep() {
-  if (state.activeSleep) {
-    const s = state.activeSleep, now = Date.now();
-    state.events.push({ id: uid(), type: 'sleep', startTime: s.startTime, endTime: now, detail: 'Sono' });
-    state.activeSleep = null;
+  if (curSleep()) {
+    const s = curSleep(), now = Date.now();
+    state.events.push({ id: uid(), babyId: curBaby().id, type: 'sleep', startTime: s.startTime, endTime: now, detail: 'Sono' });
+    setCurSleep(null);
     toast(`Acordou! Dormiu ${fmtDuration(now - s.startTime)} 🌙`);
   } else {
-    state.activeSleep = { startTime: Date.now() };
+    setCurSleep({ startTime: Date.now() });
     toast('Boa soneca! Sono iniciado 🌙');
   }
   save(); renderAll();
@@ -777,7 +832,7 @@ function toggleSleep() {
 
 function quickDiaper(type, btn) {
   const now = Date.now();
-  state.events.push({ id: uid(), type: 'diaper', startTime: now, endTime: now, detail: type });
+  state.events.push({ id: uid(), babyId: curBaby().id, type: 'diaper', startTime: now, endTime: now, detail: type });
   save(); renderAll();
   toast(`Fralda registrada: ${type} às ${fmtTime(now)}`);
   const el = document.querySelector(`[data-diaper="${type}"]`);
@@ -823,7 +878,7 @@ function openManualFeedModal() {
     const startTs = combine($('mf-date').value || today, $('mf-start').value || now);
     const dur = Math.max(1, parseInt($('mf-dur').value, 10) || 10);
     state.events.push({
-      id: uid(), type: 'feed', startTime: startTs, endTime: startTs + dur * 60000, durMs: dur * 60000,
+      id: uid(), babyId: curBaby().id, type: 'feed', startTime: startTs, endTime: startTs + dur * 60000, durMs: dur * 60000,
       detail: side, ml: side === 'Mamadeira' ? (parseInt($('mf-ml').value, 10) || null) : null,
     });
     save(); closeModal(); renderAll(); toast('Mamada anterior registrada!');
@@ -849,7 +904,7 @@ function openManualSleepModal() {
     const startTs = combine(d, $('ms-start').value);
     let endTs = combine(d, $('ms-end').value);
     if (endTs <= startTs) endTs += DAY_MS;
-    state.events.push({ id: uid(), type: 'sleep', startTime: startTs, endTime: endTs, detail: 'Sono' });
+    state.events.push({ id: uid(), babyId: curBaby().id, type: 'sleep', startTime: startTs, endTime: endTs, detail: 'Sono' });
     save(); closeModal(); renderAll(); toast('Sono anterior registrado!');
   };
 }
@@ -870,7 +925,7 @@ function openManualDiaperModal() {
   $('btn-cancel-modal').onclick = closeModal;
   $('md-save').onclick = () => {
     const ts = combine($('md-date').value || today, $('md-time').value || now);
-    state.events.push({ id: uid(), type: 'diaper', startTime: ts, endTime: ts, detail: $('md-type').value });
+    state.events.push({ id: uid(), babyId: curBaby().id, type: 'diaper', startTime: ts, endTime: ts, detail: $('md-type').value });
     save(); closeModal(); renderAll(); toast('Troca de fralda registrada!');
   };
 }
@@ -891,14 +946,14 @@ function openExtraModal(kind) {
     if (isNote && !note) { $('ex-note').focus(); toast('Escreva a nota primeiro 🙂'); return; }
     let ts = combine(dateStr(Date.now()), $('ex-time').value || fmtTime(Date.now()));
     if (ts > Date.now() + 60000) ts -= DAY_MS;
-    state.events.push({ id: uid(), type: 'extra', startTime: ts, endTime: ts, detail: kind, note });
+    state.events.push({ id: uid(), babyId: curBaby().id, type: 'extra', startTime: ts, endTime: ts, detail: kind, note });
     save(); closeModal(); renderAll(); toast(`${kind} registrado!`);
   };
   $('ex-note').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('ex-save').click(); });
 }
 
 function openAdjustStartModal(kind) {
-  const obj = kind === 'feed' ? state.activeFeed : state.activeSleep;
+  const obj = kind === 'feed' ? curFeed() : curSleep();
   if (!obj) return;
   openModal(`
     <h3>Ajustar início ${kind === 'feed' ? 'da mamada' : 'do sono'}</h3>
@@ -912,11 +967,11 @@ function openAdjustStartModal(kind) {
     let ts = combine(dateStr(Date.now()), v);
     if (ts > Date.now() + 60000) ts -= DAY_MS;          // começou antes da meia-noite
     if (kind === 'feed') {
-      const f = state.activeFeed;
+      const f = curFeed();
       f.accumulatedMs = Math.max(0, f.accumulatedMs + (f.startTime - ts));
       f.startTime = ts;
     } else {
-      state.activeSleep.startTime = ts;
+      curSleep().startTime = ts;
     }
     save(); closeModal(); renderAll(); toast(`Início ajustado para ${fmtTime(ts)}`);
   };
@@ -979,6 +1034,681 @@ function confirmDeleteEvent(id) {
     state.events = state.events.filter((e) => e.id !== id);
     save(); closeModal(); renderAll(); toast('Registro excluído');
   };
+}
+
+// ==========================================================
+// BEBÊS: idades, referência da OMS, histórico de crescimento, alergias e doenças
+// ==========================================================
+const WHO = window.COLIZ_WHO || null;
+const METRICS = {
+  weight: { key: 'weightKg', who: 'wfa', label: 'Peso', icon: '⚖️', unit: 'kg' },
+  length: { key: 'lengthCm', who: 'len', label: 'Comprimento', icon: '📏', unit: 'cm' },
+  head: { key: 'headCm', who: 'hc', label: 'Perímetro cefálico', icon: '🧠', unit: 'cm' },
+};
+const fmtNum = (n, dec = 2) => n.toLocaleString('pt-BR', { maximumFractionDigits: dec });
+const fmtSigned = (n, dec = 2) => `${n > 0 ? '+' : n < 0 ? '−' : ''}${fmtNum(Math.abs(n), dec)}`;
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const parseNum = (s) => {
+  const t = String(s ?? '').trim().replace(',', '.');
+  if (!t) return null;
+  const n = Number(t);
+  return Number.isFinite(n) ? n : NaN;
+};
+// "3,2" ou "3.2" = kg; "3200" = gramas
+const parseWeightKg = (s) => { const n = parseNum(s); return n !== null && n > 30 ? n / 1000 : n; };
+
+// ----- Idades -----
+const daysBetween = (a, b) => Math.round((parseDate(b) - parseDate(a)) / DAY_MS);
+const ageDaysAt = (b, dStr) => daysBetween(b.birthDate, dStr);
+const gestAtBirth = (b) => (b.gestWeeks ?? 40) * 7 + (b.gestDays || 0);        // em dias
+const isPreterm = (b) => gestAtBirth(b) < 37 * 7;
+const gestAt = (b, dStr) => { const a = ageDaysAt(b, dStr); return a < 0 ? 280 + a : gestAtBirth(b) + a; };
+const correctedDays = (b, dStr) => ageDaysAt(b, dStr) - (isPreterm(b) ? 280 - gestAtBirth(b) : 0);
+const refAgeDays = (b, dStr) => (isPreterm(b) ? correctedDays(b, dStr) : ageDaysAt(b, dStr));
+const fmtGest = (d) => `${Math.floor(d / 7)} sem${d % 7 ? ` + ${d % 7} d` : ''}`;
+function fmtAgeDays(d) {
+  if (d < 0) return '—';
+  if (d < 31) return plural(d, 'dia', 'dias');
+  const mo = Math.floor(d / 30.4375), rest = Math.floor(d - mo * 30.4375);
+  const base = mo >= 24 ? `${Math.floor(mo / 12)} anos${mo % 12 ? ` e ${plural(mo % 12, 'mês', 'meses')}` : ''}` : plural(mo, 'mês', 'meses');
+  return mo >= 24 ? base : `${base}${rest ? ` e ${plural(rest, 'dia', 'dias')}` : ''}`;
+}
+function termLabel(gDays) {
+  const w = Math.floor(gDays / 7);
+  if (w < 28) return 'prematuro extremo';
+  if (w < 32) return 'muito prematuro';
+  if (w < 34) return 'prematuro moderado';
+  if (w < 37) return 'prematuro tardio';
+  return w < 42 ? 'nasceu a termo' : 'pós-termo';
+}
+function ageLabelAt(b, dStr) {
+  const chrono = babyAgeLabel(b.birthDate, dStr);
+  if (isPreterm(b)) {
+    const c = correctedDays(b, dStr);
+    if (c >= 0 && c <= 731) return `${chrono} (corrigida: ${fmtAgeDays(c)})`;
+  }
+  return chrono;
+}
+
+// ----- Referência OMS (parâmetros LMS) -----
+function lmsAt(sex, metric, ageDays) {
+  if (!WHO || !WHO[sex]) return null;
+  const pts = WHO[sex][METRICS[metric].who];
+  if (!pts || ageDays < 0 || ageDays > pts[pts.length - 1][0]) return null;
+  let i = 1;
+  while (i < pts.length - 1 && pts[i][0] < ageDays) i++;
+  const [d0, L0, M0, S0] = pts[i - 1], [d1, L1, M1, S1] = pts[i];
+  const t = d1 === d0 ? 0 : (ageDays - d0) / (d1 - d0);
+  return { L: L0 + (L1 - L0) * t, M: M0 + (M1 - M0) * t, S: S0 + (S1 - S0) * t };
+}
+const zScore = (x, { L, M, S }) => (L === 0 ? Math.log(x / M) / S : (Math.pow(x / M, L) - 1) / (L * S));
+const valueAtZ = (z, { L, M, S }) => (L === 0 ? M * Math.exp(S * z) : M * Math.pow(1 + L * S * z, 1 / L));
+function normCdf(z) {
+  const t = 1 / (1 + 0.2316419 * Math.abs(z));
+  const p = 0.3989423 * Math.exp(-z * z / 2) * t * (0.3193815 + t * (-0.3565638 + t * (1.781478 + t * (-1.821256 + t * 1.330274))));
+  return z > 0 ? 1 - p : p;
+}
+const Z_LINES = [-1.881, -1.036, 0, 1.036, 1.881];   // percentis 3, 15, 50, 85, 97
+
+function classify(pct) {
+  if (pct < 3) return { key: 'low2', label: 'Bem abaixo da média', tone: 'alert' };
+  if (pct < 15) return { key: 'low', label: 'Abaixo da média', tone: 'warn' };
+  if (pct <= 85) return { key: 'mid', label: 'Na média', tone: 'ok' };
+  if (pct <= 97) return { key: 'high', label: 'Acima da média', tone: 'warn' };
+  return { key: 'high2', label: 'Bem acima da média', tone: 'alert' };
+}
+const fmtPct = (p) => (p < 1 ? '<1' : p > 99 ? '>99' : String(Math.round(p)));
+
+// Avalia uma medida contra a OMS (usa idade corrigida para prematuros)
+function assess(b, metric, value, dStr) {
+  if (!b.sex) return { reason: 'sex' };
+  const age = refAgeDays(b, dStr);
+  if (age < 0) return { reason: 'preterm' };
+  const lms = lmsAt(b.sex, metric, age);
+  if (!lms) return { reason: 'range' };
+  const z = zScore(value, lms), pct = normCdf(z) * 100;
+  return { z, pct, cls: classify(pct), age, median: lms.M };
+}
+const REASON_TXT = {
+  sex: 'Toque em “Editar bebê” e informe o sexo para comparar com a referência da OMS.',
+  preterm: 'Ainda antes das 40 semanas corrigidas: a OMS não cobre essa fase (o ideal é a curva de prematuros, que o pediatra usa).',
+  range: 'A referência embutida cobre de 0 a 24 meses.',
+};
+
+// ----- Séries e histórico -----
+const sortRecs = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : (a.at || 0) - (b.at || 0));
+const growthSeries = (b, mKey) => state.growth.filter((g) => g.babyId === b.id && g[METRICS[mKey].key] != null).sort(sortRecs);
+
+// Ritmos típicos aproximados (para explicar variações): peso em g/dia; comprimento e cabeça em cm/mês
+const TYPICAL = {
+  weight: (a) => (a < 91 ? [15, 40] : a < 182 ? [10, 25] : a < 365 ? [5, 15] : [3, 10]),
+  length: (a) => (a < 91 ? [2, 5] : a < 182 ? [1.2, 3] : a < 365 ? [0.6, 2] : [0.4, 1.5]),
+  head: (a) => (a < 91 ? [1, 3] : a < 182 ? [0.5, 1.5] : a < 365 ? [0.2, 1] : [0.1, 0.5]),
+};
+
+function overlappingHealth(b, from, to) {
+  return state.health.filter((h) => h.babyId === b.id && h.date <= to && (h.endDate || '9999-12-31') >= from);
+}
+
+// Compara duas medidas da mesma grandeza e sugere o que pode explicar a diferença, conforme a idade
+function compareEntries(b, mKey, prev, cur) {
+  const m = METRICS[mKey];
+  const dv = cur[m.key] - prev[m.key];
+  const days = daysBetween(prev.date, cur.date);
+  const age = Math.max(0, ageDaysAt(b, cur.date));
+  const ref = Math.max(0, refAgeDays(b, cur.date));
+  const pct = (dv / prev[m.key]) * 100;
+  const flat = Math.abs(dv) < (mKey === 'weight' ? 0.0005 : 0.05);
+  const notes = [];
+  let alert = false;
+  const rate = mKey === 'weight' ? (dv * 1000) / Math.max(days, 1) : (dv / Math.max(days, 1)) * 30.4375;
+  const [lo, hi] = TYPICAL[mKey](ref);
+  const rateTxt = mKey === 'weight' ? `${fmtNum(Math.abs(rate), 0)} g/dia` : `${fmtNum(Math.abs(rate), 1)} cm/mês`;
+  const rangeTxt = mKey === 'weight' ? `${lo}–${hi} g/dia` : `${lo}–${hi} cm/mês`;
+  const ill = overlappingHealth(b, prev.date, cur.date);
+  const illTxt = ill.length ? ` Você registrou ${ill.map((h) => `${h.name} (${h.kind === 'allergy' ? 'alergia' : 'doença'})`).join(', ')} nesse período, o que pode ter influenciado.` : '';
+
+  if (days === 0 && !flat) {
+    notes.push('As duas medidas são do mesmo dia: pequenas diferenças costumam vir do equipamento, da roupa/fralda, da posição do bebê e do horário (antes ou depois de mamar).');
+  } else if (mKey === 'weight') {
+    if (flat) {
+      if (days >= 14 && age < 183) { notes.push(`Sem ganho de peso em ${plural(days, 'dia', 'dias')} é pouco comum nessa idade; vale conferir a pesagem e conversar com o pediatra.${illTxt}`); alert = true; }
+      else notes.push('Peso praticamente igual ao da medida anterior.');
+    } else if (dv < 0) {
+      const loss = -pct;
+      if (age <= 14) {
+        if (loss <= 10) notes.push(`Nos primeiros dias de vida é esperado perder até cerca de 7–10% do peso de nascimento e voltar a ganhar até os ~14 dias. A queda de ${fmtNum(loss, 1)}% está dentro do esperado para ${fmtAgeDays(age)} de vida.`);
+        else { notes.push(`A queda de ${fmtNum(loss, 1)}% passou de 10% nessa fase. Vale falar com o pediatra logo, para avaliar a pega, o volume de leite e a hidratação.`); alert = true; }
+      } else {
+        notes.push('Depois das primeiras duas semanas o peso normalmente só sobe. Perdas podem vir de mamadas insuficientes ou pega difícil, febre, vômitos ou diarreia, calor e desidratação — ou de diferença entre balanças.');
+        if (loss >= 5) { notes.push(`Uma queda de ${fmtNum(loss, 1)}% merece conversa com o pediatra.`); alert = true; }
+        else if (loss < 1.5 && days <= 3) notes.push('A diferença é pequena e o intervalo é curto: pode ser só variação da balança ou do horário da pesagem.');
+      }
+      if (ill.length) notes.push(illTxt.trim());
+    } else if (days < 7) {
+      notes.push(`Intervalo curto (${plural(days, 'dia', 'dias')}): diferenças pequenas são normais por causa da balança e do horário das mamadas.`);
+    } else {
+      const r = Math.abs(rate);
+      if (r > hi) notes.push(`Ganhou ~${rateTxt}, acima do ritmo típico para a idade (≈ ${rangeTxt}). Pode ser recuperação depois de uma perda ou doença, um estirão de crescimento ou balança diferente. Se o ritmo continuar alto, o pediatra avalia.`);
+      else if (r < lo) { notes.push(`Ganhou ~${rateTxt}, abaixo do ritmo típico para a idade (≈ ${rangeTxt}). Pode ser fase de menos mamadas, doença recente, mudança de rotina ou da alimentação, ou balança diferente. Se persistir por semanas, converse com o pediatra.${illTxt}`); if (r < lo / 2) alert = true; }
+      else notes.push(`Ganhou ~${rateTxt}, dentro do ritmo típico para a idade (≈ ${rangeTxt}).`);
+    }
+  } else if (dv < 0 && Math.abs(dv) >= 0.4) {
+    notes.push(mKey === 'length'
+      ? 'O comprimento não diminui de verdade: a diferença quase sempre vem da medição (o bebê encolhe as pernas, a posição e a régua variam, e quem mede também). Se possível, meça de novo com o bebê esticado e com duas pessoas, ou peça ao pediatra.'
+      : 'O perímetro cefálico não diminui de verdade: a diferença vem da forma de medir (posição da fita, cabelo, quem mede). Repita a medida ou peça ao pediatra.');
+  } else if (flat || Math.abs(dv) < 0.4) {
+    notes.push('Diferença pequena, dentro da margem de erro de medição (cerca de 0,5 cm).');
+  } else if (days < 14) {
+    notes.push(`Intervalo curto (${plural(days, 'dia', 'dias')}): a medição tem margem de erro de ~0,5–1 cm, então variações assim podem ser só da medição.`);
+  } else {
+    const r = rate;
+    if (r > hi) { notes.push(`Cresceu ~${rateTxt}, acima do ritmo típico (≈ ${rangeTxt}). Pode ser estirão de crescimento ou diferença de medição${mKey === 'head' ? '; se o perímetro continuar aumentando rápido, converse com o pediatra' : ''}.`); if (mKey === 'head' && r > hi * 1.5) alert = true; }
+    else if (r < lo) notes.push(`Cresceu ~${rateTxt}, abaixo do ritmo típico (≈ ${rangeTxt}). Pode ser variação da medição ou fase mais lenta; se persistir nas próximas medidas, converse com o pediatra.`);
+    else notes.push(`Cresceu ~${rateTxt}, dentro do ritmo típico (≈ ${rangeTxt}).`);
+  }
+
+  // mudança de faixa na referência
+  const a0 = assess(b, mKey, prev[m.key], prev.date), a1 = assess(b, mKey, cur[m.key], cur.date);
+  if (a0.cls && a1.cls && days >= 14) {
+    if (a0.cls.key !== a1.cls.key) notes.push(`Em relação à referência da OMS, passou de “${a0.cls.label.toLowerCase()}” para “${a1.cls.label.toLowerCase()}”.`);
+    if (Math.abs(a1.z - a0.z) >= 1) { notes.push('Mudança grande de percentil entre as duas medidas: vale levar essa curva ao pediatra.'); alert = true; }
+  }
+  return { dv, days, pct, flat, notes, alert };
+}
+
+function deltaText(mKey, c) {
+  if (c.flat) return 'igual';
+  const m = METRICS[mKey];
+  const big = mKey === 'weight' && Math.abs(c.dv) < 1;
+  const v = big ? `${fmtSigned(c.dv * 1000, 0)} g` : `${fmtSigned(c.dv, mKey === 'weight' ? 2 : 1)} ${m.unit}`;
+  return `${v} (${fmtSigned(c.pct, 1)}%)`;
+}
+const spanText = (days) => (days === 0 ? 'no mesmo dia' : `em ${fmtAgeDays(days)}`);
+
+function fmtMetricValue(mKey, v) {
+  return mKey === 'weight' ? `${fmtNum(v, 3)} kg` : `${fmtNum(v, 1)} cm`;
+}
+
+// ----- Gráfico -----
+function niceStep(range, target = 5) {
+  const raw = range / target, pow = Math.pow(10, Math.floor(Math.log10(raw)));
+  const f = raw / pow;
+  return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * pow;
+}
+function buildGrowthChart(b, mKey) {
+  const m = METRICS[mKey];
+  if (!b.sex || !WHO) return `<div class="empty">${REASON_TXT.sex}</div>`;
+  const today = dateStr(Date.now());
+  const pts = growthSeries(b, mKey).map((g) => ({ age: refAgeDays(b, g.date), v: g[m.key], date: g.date }))
+    .filter((p) => p.age >= 0 && p.age <= 731);
+  if (!pts.length) return `<div class="empty">Nenhuma medida de ${m.label.toLowerCase()} dentro de 0–24 meses ainda. Toque em “Medidas” para começar.</div>`;
+  const nowAge = refAgeDays(b, today);
+  const xMax = Math.min(731, Math.max(120, Math.ceil((Math.max(...pts.map((p) => p.age), nowAge > 0 ? nowAge : 0) + 30) / 30) * 30));
+  const steps = 48, curves = Z_LINES.map(() => []);
+  for (let i = 0; i <= steps; i++) {
+    const age = (xMax * i) / steps, lms = lmsAt(b.sex, mKey, Math.min(age, 731));
+    Z_LINES.forEach((z, k) => curves[k].push([age, valueAtZ(z, lms)]));
+  }
+  let yMin = Math.min(...curves[0].map((p) => p[1]), ...pts.map((p) => p.v));
+  let yMax = Math.max(...curves[4].map((p) => p[1]), ...pts.map((p) => p.v));
+  const step = niceStep(yMax - yMin);
+  yMin = Math.floor(yMin / step) * step; yMax = Math.ceil(yMax / step) * step;
+  const W = 480, H = 240, ml = 38, mr = 10, mt = 14, mb = 28;
+  const X = (a) => ml + (a / xMax) * (W - ml - mr);
+  const Y = (v) => mt + (1 - (v - yMin) / (yMax - yMin)) * (H - mt - mb);
+  const path = (arr) => arr.map((p, i) => `${i ? 'L' : 'M'}${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('');
+  const band = (a, c) => `${path(a)}${[...c].reverse().map((p) => `L${X(p[0]).toFixed(1)} ${Y(p[1]).toFixed(1)}`).join('')}Z`;
+  let g = '';
+  for (let v = yMin; v <= yMax + 1e-9; v += step) {
+    g += `<line class="gc-grid" x1="${ml}" x2="${W - mr}" y1="${Y(v)}" y2="${Y(v)}"/><text class="gc-label" x="${ml - 5}" y="${Y(v) + 3.5}" text-anchor="end">${fmtNum(v, 1)}</text>`;
+  }
+  const mStep = xMax <= 150 ? 1 : xMax <= 370 ? 3 : 6;
+  for (let mo = 0; mo * 30.4375 <= xMax + 1; mo += mStep) {
+    g += `<text class="gc-label" x="${X(mo * 30.4375)}" y="${H - 9}" text-anchor="middle">${mo}</text>`;
+  }
+  g += `<text class="gc-label" x="${W - mr}" y="${H - 1}" text-anchor="end">idade em meses${isPreterm(b) ? ' (corrigida)' : ''}</text>`;
+  g += `<text class="gc-label" x="${ml - 5}" y="9" text-anchor="end">${m.unit}</text>`;
+  g += `<path class="gc-band-out" d="${band(curves[0], curves[4])}"/><path class="gc-band-in" d="${band(curves[1], curves[3])}"/>`;
+  g += `<path class="gc-med" d="${path(curves[2])}"/>`;
+  g += `<path class="gc-line" d="${path(pts.map((p) => [p.age, p.v]))}"/>`;
+  pts.forEach((p, i) => {
+    g += `<circle class="gc-dot${i === pts.length - 1 ? ' last' : ''}" cx="${X(p.age)}" cy="${Y(p.v)}" r="${i === pts.length - 1 ? 6 : 4.5}"><title>${fmtDateBR(p.date)} · ${fmtMetricValue(mKey, p.v)}</title></circle>`;
+  });
+  return `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Curva de ${m.label.toLowerCase()} comparada à referência da OMS">${g}</svg>`;
+}
+
+// ----- Telas da aba Crescimento -----
+function renderBabySwitcher() {
+  const el = $('baby-switcher');
+  const many = state.babies.length > 1;
+  el.innerHTML = state.babies.map((b, i) => `
+      <button class="baby-tab${b.id === state.activeBabyId ? ' is-active' : ''}" data-baby="${esc(b.id)}" aria-pressed="${b.id === state.activeBabyId}">
+        ${many ? `<span class="baby-ord">${i + 1}º</span>` : ''}${esc(babyName(b))}
+      </button>`).join('')
+    + `<button class="baby-tab add" id="btn-add-baby" aria-label="Adicionar bebê">+ ${many ? 'Bebê' : 'Gêmeos / outro bebê'}</button>`;
+  el.querySelectorAll('[data-baby]').forEach((btn) => { btn.onclick = () => switchBaby(btn.dataset.baby); });
+  $('btn-add-baby').onclick = () => openBabyModal(null);
+}
+
+function switchBaby(id) {
+  if (id === state.activeBabyId || !state.babies.some((b) => b.id === id)) return;
+  state.activeBabyId = id;
+  persistLocal();                                  // só neste aparelho: não precisa ir para a nuvem
+  const last = babyEvents().filter((e) => e.type === 'feed' && e.detail !== 'Mamadeira').sort((a, b) => b.startTime - a.startTime)[0];
+  if (last) ui.side = last.detail === 'Peito Esquerdo' ? 'Peito Direito' : 'Peito Esquerdo';
+  renderAll();
+  toast(`Mostrando ${babyName()} 💛`);
+}
+
+function ageCardHtml(b) {
+  const today = dateStr(Date.now());
+  const age = ageDaysAt(b, today);
+  const stat = (label, val, sub) => `<div class="stat"><span class="stat-label">${label}</span><strong>${esc(val)}</strong><span class="muted">${esc(sub)}</span></div>`;
+  if (age < 0) {
+    return [
+      stat('🤰 Idade gestacional', fmtGest(280 + age), 'considerando 40 semanas'),
+      stat('📅 Data prevista', fmtDateBR(b.birthDate), `faltam ${plural(-age, 'dia', 'dias')}`),
+    ].join('');
+  }
+  const pre = isPreterm(b);
+  const gToday = gestAt(b, today);
+  const corr = correctedDays(b, today);
+  return [
+    stat('🎂 Idade', babyAgeLabel(b.birthDate), `nasceu em ${fmtDateBR(b.birthDate)}`),
+    stat('🤰 Ao nascer', fmtGest(gestAtBirth(b)), termLabel(gestAtBirth(b))),
+    (pre ? corr <= 365 : gToday <= 44 * 7)
+      ? stat('📆 Idade gestacional hoje', fmtGest(gToday), 'gestação + dias de vida')
+      : stat('📆 Semanas de vida', String(Math.floor(age / 7)), `${plural(age, 'dia', 'dias')} de vida`),
+    pre
+      ? stat('🌱 Idade corrigida', corr >= 0 ? fmtAgeDays(corr) : `faltam ${fmtAgeDays(-corr)}`, corr >= 0 ? 'usada nas curvas da OMS' : 'para completar 40 semanas')
+      : stat('🗓️ Dias de vida', String(age), 'desde o nascimento'),
+  ].join('');
+}
+
+function gaugeHtml(z) {
+  const w = [1.119, 0.845, 2.072, 0.845, 1.119];
+  const pos = ((Math.max(-3, Math.min(3, z)) + 3) / 6) * 100;
+  return `<div class="gauge" aria-hidden="true">${w.map((f, i) => `<i class="g${i}" style="flex:${f}"></i>`).join('')}<b class="gauge-pin" style="left:${pos}%"></b></div>
+    <div class="gauge-scale" aria-hidden="true"><span>abaixo</span><span>na média</span><span>acima</span></div>`;
+}
+
+function assessCardHtml(b) {
+  const rows = Object.keys(METRICS).map((k) => {
+    const m = METRICS[k], last = growthSeries(b, k).pop();
+    if (!last) return `<div class="assess"><div class="assess-top"><span>${m.icon} ${m.label}</span><strong class="muted">sem medida</strong></div></div>`;
+    const v = last[m.key], a = assess(b, k, v, last.date);
+    const when = `medido em ${fmtDateBR(last.date)} · ${ageLabelAt(b, last.date)}`;
+    if (!a.cls) {
+      return `<div class="assess"><div class="assess-top"><span>${m.icon} ${m.label}</span><strong>${fmtMetricValue(k, v)}</strong></div>
+        <div class="muted">${esc(when)}</div><div class="assess-note">${REASON_TXT[a.reason]}</div></div>`;
+    }
+    return `<div class="assess">
+      <div class="assess-top"><span>${m.icon} ${m.label}</span><strong>${fmtMetricValue(k, v)}</strong></div>
+      <div class="muted">${esc(when)}</div>
+      ${gaugeHtml(a.z)}
+      <div class="verdict tone-${a.cls.tone}"><b>${a.cls.label}</b> para a idade · percentil ${fmtPct(a.pct)} · mediana ${fmtMetricValue(k, a.median)}</div>
+    </div>`;
+  }).join('');
+  const act = babyHealth().filter((h) => !h.endDate);
+  const aller = act.filter((h) => h.kind === 'allergy').length, ills = act.filter((h) => h.kind === 'illness').length;
+  return `${rows}
+    <div class="assess-foot">
+      <span>🤧 ${plural(aller, 'alergia ativa', 'alergias ativas')} · 🤒 ${plural(ills, 'doença em andamento', 'doenças em andamento')}</span>
+      <span class="muted">Alergias e doenças não têm “média”: o app mostra o que está ativo e desde quando.</span>
+    </div>
+    <p class="disclaimer">Referência: padrões de crescimento da OMS (0–24 meses${b.sex ? '' : '; informe o sexo no perfil'}). “Na média” = percentis 15 a 85. Prematuros usam a idade corrigida. Isto é um apoio e não substitui a avaliação do pediatra.</p>`;
+}
+
+function healthCardHtml(b) {
+  const list = babyHealth().sort((x, y) => (x.endDate ? 1 : 0) - (y.endDate ? 1 : 0) || (x.date < y.date ? 1 : -1));
+  if (!list.length) return '<div class="empty">Nenhuma alergia ou doença registrada. Toque em “Alergia” ou “Doença” acima para anotar 🧡</div>';
+  const today = dateStr(Date.now());
+  return list.map((h) => {
+    const isA = h.kind === 'allergy';
+    const dur = daysBetween(h.date, h.endDate || today);
+    const status = h.endDate ? `resolvida em ${fmtDateBR(h.endDate)} (${fmtAgeDays(dur) === '—' ? '0 dias' : fmtAgeDays(dur)})` : `em andamento há ${dur <= 0 ? 'menos de 1 dia' : fmtAgeDays(dur)}`;
+    return `<div class="item health ${h.endDate ? 'done' : ''}">
+      <div class="item-main">
+        <span class="item-emoji">${isA ? '🤧' : '🤒'}</span>
+        <div style="min-width:0">
+          <div class="item-title">${esc(h.name)} ${h.severity ? `<span class="tag">${esc(h.severity)}</span>` : ''}</div>
+          <div class="item-sub">${isA ? 'Alergia' : 'Doença'} · desde ${fmtDateBR(h.date)} · bebê com ${esc(ageLabelAt(b, h.date))}</div>
+          <div class="item-sub">${esc(status)}</div>
+          ${h.note ? `<div class="tl-note">${esc(h.note)}</div>` : ''}
+          ${h.endDate ? '' : `<button class="link-btn" data-h-resolve="${esc(h.id)}">Marcar como resolvido</button>`}
+        </div>
+      </div>
+      <div class="item-actions"><button class="mini-btn del" data-h-del="${esc(h.id)}" aria-label="Excluir registro">${ICON.trash}</button></div>
+    </div>`;
+  }).join('');
+}
+
+function historyCardHtml(b) {
+  const recs = state.growth.filter((g) => g.babyId === b.id).sort(sortRecs);
+  if (!recs.length) return '<div class="empty">Nenhuma medida ainda. Toque em “Medidas” para registrar peso, comprimento ou perímetro cefálico. Cada nova medida entra no histórico sem apagar as anteriores 🧡</div>';
+  const prevOf = {};   // última medida de cada grandeza, em ordem cronológica
+  const items = recs.map((g) => {
+    const rows = Object.keys(METRICS).filter((k) => g[METRICS[k].key] != null).map((k) => {
+      const m = METRICS[k], v = g[m.key], prev = prevOf[k];
+      const a = assess(b, k, v, g.date);
+      const c = prev ? compareEntries(b, k, prev, g) : null;
+      prevOf[k] = g;
+      return { k, m, v, a, c, prev };
+    });
+    return { g, rows };
+  });
+  const newestId = items[items.length - 1].g.id;
+  return items.reverse().map(({ g, rows }) => {
+    const notes = rows.filter((r) => r.c && r.c.notes.length);
+    const alert = rows.some((r) => r.c && r.c.alert);
+    return `<div class="hist${alert ? ' has-alert' : ''}">
+      <div class="hist-head">
+        <div><b>${fmtDateBR(g.date)}</b>${g.birth ? ' <span class="tag">ao nascer</span>' : ''}<div class="muted">${esc(ageLabelAt(b, g.date))}</div></div>
+        <button class="mini-btn del" data-g-del="${esc(g.id)}" aria-label="Excluir medida">${ICON.trash}</button>
+      </div>
+      ${rows.map(({ k, m, v, a, c, prev }) => `
+        <div class="hist-row">
+          <span class="hist-name">${m.icon} ${m.label}</span>
+          <strong>${fmtMetricValue(k, v)}</strong>
+          ${c ? `<span class="delta ${c.flat ? 'flat' : c.dv > 0 ? 'up' : 'down'}">${c.flat ? '＝' : c.dv > 0 ? '▲' : '▼'} ${deltaText(k, c)}</span>
+                 <span class="muted hist-vs">vs ${fmtDateBR(prev.date)} · ${spanText(c.days)}</span>`
+              : '<span class="muted hist-vs">primeira medida</span>'}
+          ${a.cls ? `<span class="tag tone-${a.cls.tone}">${a.cls.label} · P${fmtPct(a.pct)}</span>` : ''}
+        </div>`).join('')}
+      ${g.note ? `<div class="tl-note">📝 ${esc(g.note)}</div>` : ''}
+      ${notes.length ? `<details class="why" ${g.id === newestId ? 'open' : ''}>
+        <summary>💡 O que pode explicar a diferença</summary>
+        ${notes.map(({ m, c }) => `<p><b>${m.label}:</b> ${c.notes.map(esc).join(' ')}</p>`).join('')}
+      </details>` : ''}
+    </div>`;
+  }).join('');
+}
+
+function renderGrowth() {
+  const b = curBaby();
+  if (!METRICS[ui.gMetric]) ui.gMetric = 'weight';
+  $('growth-root').innerHTML = `
+    <div class="section-head"><h2>Crescimento de ${esc(babyName(b))}</h2>
+      <button id="btn-edit-baby" class="pill-btn fox">Editar bebê</button></div>
+
+    <div class="stat-grid">${ageCardHtml(b)}</div>
+
+    <article class="card">
+      <h3 class="card-heading">Como está em relação à média</h3>
+      ${assessCardHtml(b)}
+    </article>
+
+    <article class="card">
+      <h3 class="card-heading">Adicionar atualização</h3>
+      <div class="grid-3">
+        <button class="tile" id="btn-add-measure"><span class="tile-emoji">📏</span><span class="tile-name">Medidas</span><span class="tile-count">peso · tamanho</span></button>
+        <button class="tile" id="btn-add-allergy"><span class="tile-emoji">🤧</span><span class="tile-name">Alergia</span><span class="tile-count">nova</span></button>
+        <button class="tile" id="btn-add-illness"><span class="tile-emoji">🤒</span><span class="tile-name">Doença</span><span class="tile-count">nova</span></button>
+      </div>
+      <p class="muted" style="margin-top:10px">Cada registro entra no histórico, sem apagar os anteriores.</p>
+    </article>
+
+    <article class="card">
+      <h3 class="card-heading">Curva de crescimento</h3>
+      <div class="seg" role="group" aria-label="Medida do gráfico">
+        ${Object.entries(METRICS).map(([k, m]) => `<button class="seg-btn${ui.gMetric === k ? ' is-active' : ''}" data-gmetric="${k}">${m.label.replace('Perímetro cefálico', 'Cabeça')}</button>`).join('')}
+      </div>
+      <div class="growth-chart">${buildGrowthChart(b, ui.gMetric)}</div>
+      <div class="legend gc-legend"><span><i class="dot gc-l-out"></i>P3–P97</span><span><i class="dot gc-l-in"></i>P15–P85 (na média)</span><span><i class="dot gc-l-line"></i>${esc(babyName(b))}</span></div>
+    </article>
+
+    <article class="card">
+      <h3 class="card-heading">Alergias e doenças</h3>
+      <div class="list">${healthCardHtml(b)}</div>
+    </article>
+
+    <article class="card">
+      <h3 class="card-heading">Histórico de medidas</h3>
+      ${historyCardHtml(b)}
+      <p class="disclaimer">As explicações são hipóteses gerais baseadas na idade do bebê e não substituem a avaliação do pediatra.</p>
+    </article>`;
+
+  const root = $('growth-root');
+  $('btn-edit-baby').onclick = () => openBabyModal(b.id);
+  $('btn-add-measure').onclick = openMeasureModal;
+  $('btn-add-allergy').onclick = () => openHealthModal('allergy');
+  $('btn-add-illness').onclick = () => openHealthModal('illness');
+  root.querySelectorAll('[data-gmetric]').forEach((x) => { x.onclick = () => { ui.gMetric = x.dataset.gmetric; renderGrowth(); }; });
+  root.querySelectorAll('[data-g-del]').forEach((x) => { x.onclick = () => confirmDeleteGrowth(x.dataset.gDel); });
+  root.querySelectorAll('[data-h-del]').forEach((x) => { x.onclick = () => confirmDeleteHealth(x.dataset.hDel); });
+  root.querySelectorAll('[data-h-resolve]').forEach((x) => { x.onclick = () => openResolveModal(x.dataset.hResolve); });
+}
+
+// ----- Modais: medidas, alergia/doença -----
+function confirmModal(title, lead, label, onYes) {
+  openModal(`<h3>${title}</h3><p class="lead">${lead}</p>${modalButtons('cf-yes', label, 'danger')}`);
+  $('btn-cancel-modal').onclick = closeModal;
+  $('cf-yes').onclick = () => { onYes(); closeModal(); };
+}
+
+function openMeasureModal() {
+  const b = curBaby(), today = dateStr(Date.now());
+  const born = ageDaysAt(b, today) >= 0;
+  openModal(`
+    <h3>📏 Novas medidas de ${esc(babyName(b))}</h3>
+    <p class="lead">Preencha o que mediu. A medida entra no histórico e as anteriores continuam salvas.</p>
+    <div class="fields">
+      ${field('Data da medida', `<input id="gm-date" type="date" value="${today}" ${born ? `min="${esc(b.birthDate)}"` : ''} max="${today}">`)}
+      ${field('Peso (kg)', `<input id="gm-weight" type="text" inputmode="decimal" placeholder="ex.: 3,2  (ou 3200 em gramas)" autocomplete="off">`)}
+      <div class="two">
+        ${field('Comprimento (cm)', `<input id="gm-length" type="text" inputmode="decimal" placeholder="ex.: 50" autocomplete="off">`)}
+        ${field('Perímetro cefálico (cm)', `<input id="gm-head" type="text" inputmode="decimal" placeholder="opcional" autocomplete="off">`)}
+      </div>
+      ${field('O que aconteceu? (opcional)', `<input id="gm-note" type="text" maxlength="200" placeholder="ex.: consulta de rotina, após resfriado…" autocomplete="off">`)}
+    </div>
+    ${modalButtons('gm-save', 'Salvar medidas')}`);
+  $('btn-cancel-modal').onclick = closeModal;
+  $('gm-save').onclick = () => {
+    const date = $('gm-date').value || today;
+    if (date > today) { toast('A data não pode ser no futuro.'); return; }
+    if (born && date < b.birthDate) { toast('A data é anterior ao nascimento.'); return; }
+    const w = parseWeightKg($('gm-weight').value), l = parseNum($('gm-length').value), h = parseNum($('gm-head').value);
+    if ([w, l, h].some((x) => Number.isNaN(x))) { toast('Use apenas números (ex.: 3,2).'); return; }
+    if (w === null && l === null && h === null) { toast('Informe pelo menos uma medida 🙂'); return; }
+    if (w !== null && (w < 0.3 || w > 30)) { toast('Peso fora do esperado (0,3 a 30 kg).'); return; }
+    if (l !== null && (l < 20 || l > 130)) { toast('Comprimento fora do esperado (20 a 130 cm).'); return; }
+    if (h !== null && (h < 20 || h > 60)) { toast('Perímetro cefálico fora do esperado (20 a 60 cm).'); return; }
+    state.growth.push({
+      id: uid(), babyId: b.id, date, weightKg: w, lengthCm: l, headCm: h,
+      note: $('gm-note').value.trim(), at: Date.now(),
+    });
+    save(); closeModal(); renderAll(); toast('Medidas registradas no histórico ✅');
+  };
+  $('gm-note').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('gm-save').click(); });
+}
+
+const ALLERGY_SUGGESTIONS = ['Proteína do leite de vaca (APLV)', 'Ovo', 'Soja', 'Glúten', 'Amendoim', 'Peixe', 'Poeira / ácaros', 'Medicamento', 'Picada de inseto', 'Pele atópica'];
+const ILLNESS_SUGGESTIONS = ['Resfriado', 'Febre', 'Bronquiolite', 'Refluxo', 'Icterícia', 'Conjuntivite', 'Otite', 'Assadura', 'Candidíase (sapinho)', 'Diarreia', 'Gripe', 'Virose'];
+
+function openHealthModal(kind) {
+  const b = curBaby(), today = dateStr(Date.now());
+  const isA = kind === 'allergy';
+  const born = ageDaysAt(b, today) >= 0;
+  openModal(`
+    <h3>${isA ? '🤧 Nova alergia' : '🤒 Nova doença'} · ${esc(babyName(b))}</h3>
+    <p class="lead">${isA ? 'Anote a alergia e quando apareceu.' : 'Anote a doença e quando começou. Depois você pode marcar como resolvida.'} Nada do histórico é apagado.</p>
+    <div class="fields">
+      ${field(isA ? 'Alergia a' : 'Doença / problema', `<input id="hl-name" type="text" list="hl-list" maxlength="60" placeholder="${isA ? 'ex.: leite de vaca' : 'ex.: resfriado'}" autocomplete="off"><datalist id="hl-list">${(isA ? ALLERGY_SUGGESTIONS : ILLNESS_SUGGESTIONS).map((x) => `<option value="${esc(x)}">`).join('')}</datalist>`)}
+      ${field(isA ? 'Quando percebeu?' : 'Começou em', `<input id="hl-date" type="date" value="${today}" ${born ? `min="${esc(b.birthDate)}"` : ''} max="${today}">`)}
+      ${isA
+        ? field('Gravidade', `<select id="hl-sev"><option value="">Não sei</option><option>Leve</option><option>Moderada</option><option>Grave</option></select>`)
+        : field('Já terminou? Data do fim (opcional)', `<input id="hl-end" type="date" max="${today}">`)}
+      ${field(isA ? 'Sintomas / observações (opcional)' : 'Sintomas / tratamento (opcional)', `<input id="hl-note" type="text" maxlength="200" placeholder="${isA ? 'ex.: manchas na pele após mamar' : 'ex.: febre 38°, tomou xarope'}" autocomplete="off">`)}
+    </div>
+    ${modalButtons('hl-save', 'Salvar')}`);
+  $('btn-cancel-modal').onclick = closeModal;
+  $('hl-save').onclick = () => {
+    const name = $('hl-name').value.trim();
+    if (!name) { $('hl-name').focus(); toast('Escreva o nome primeiro 🙂'); return; }
+    const date = $('hl-date').value || today;
+    if (date > today) { toast('A data não pode ser no futuro.'); return; }
+    if (born && date < b.birthDate) { toast('A data é anterior ao nascimento.'); return; }
+    const endEl = $('hl-end'), endDate = endEl && endEl.value ? endEl.value : null;
+    if (endDate && endDate < date) { toast('O fim não pode ser antes do início.'); return; }
+    state.health.push({
+      id: uid(), babyId: b.id, kind, name, date, endDate, severity: isA ? ($('hl-sev').value || null) : null,
+      note: $('hl-note').value.trim(), at: Date.now(),
+    });
+    save(); closeModal(); renderAll(); toast(isA ? 'Alergia registrada ✅' : 'Doença registrada ✅');
+  };
+}
+
+function openResolveModal(id) {
+  const h = state.health.find((x) => x.id === id);
+  if (!h) return;
+  const today = dateStr(Date.now());
+  openModal(`
+    <h3>Marcar como resolvido</h3>
+    <p class="lead">${esc(h.name)} · desde ${fmtDateBR(h.date)}</p>
+    <div class="fields">${field('Resolvido em', `<input id="rs-date" type="date" value="${today}" min="${esc(h.date)}" max="${today}">`)}</div>
+    ${modalButtons('rs-save', 'Confirmar')}`);
+  $('btn-cancel-modal').onclick = closeModal;
+  $('rs-save').onclick = () => {
+    const d = $('rs-date').value || today;
+    if (d < h.date) { toast('O fim não pode ser antes do início.'); return; }
+    h.endDate = d;
+    save(); closeModal(); renderAll(); toast('Registro atualizado ✅');
+  };
+}
+
+function confirmDeleteGrowth(id) {
+  const g = state.growth.find((x) => x.id === id);
+  if (!g) return;
+  confirmModal('Excluir medida?', `Medidas de ${fmtDateBR(g.date)}.<br>Use só para corrigir um erro de digitação. Essa ação não pode ser desfeita.`, 'Excluir', () => {
+    state.growth = state.growth.filter((x) => x.id !== id);
+    save(); renderAll(); toast('Medida excluída');
+  });
+}
+function confirmDeleteHealth(id) {
+  const h = state.health.find((x) => x.id === id);
+  if (!h) return;
+  confirmModal('Excluir registro?', `${esc(h.name)} · ${fmtDateBR(h.date)}.<br>Use só para corrigir um erro. Essa ação não pode ser desfeita.`, 'Excluir', () => {
+    state.health = state.health.filter((x) => x.id !== id);
+    save(); renderAll(); toast('Registro excluído');
+  });
+}
+
+// ----- Cadastro / edição de bebê -----
+function babyFormHtml(b) {
+  const weeks = Array.from({ length: 21 }, (_, i) => 22 + i);
+  const today = dateStr(Date.now());
+  return `
+    <div class="photo-row">
+      <button id="bf-photo-btn" class="photo-btn" type="button" aria-label="Escolher foto"></button>
+      <input id="bf-photo" type="file" accept="image/*" hidden>
+      <span class="muted">Toque para escolher uma foto.<br><a href="#" id="bf-photo-remove" style="color:var(--fox-dark)">Remover foto</a></span>
+    </div>
+    <div class="fields">
+      ${field('Nome do bebê', `<input id="bf-name" type="text" maxlength="30" value="${esc(b.name)}" autocomplete="off">`)}
+      ${field('Sexo (para comparar com a referência da OMS)', `<select id="bf-sex"><option value="">Não informar</option><option value="F" ${b.sex === 'F' ? 'selected' : ''}>Menina</option><option value="M" ${b.sex === 'M' ? 'selected' : ''}>Menino</option></select>`)}
+      ${field('Data de nascimento (ou data prevista do parto)', `<input id="bf-birth" type="date" value="${esc(b.birthDate)}" max="${dateStr(Date.now() + 300 * DAY_MS)}">`)}
+      <div class="two">
+        ${field('Idade gestacional ao nascer', `<select id="bf-gw">${weeks.map((w) => `<option value="${w}" ${w === (b.gestWeeks ?? 40) ? 'selected' : ''}>${w} semanas</option>`).join('')}</select>`)}
+        ${field('+ dias', `<select id="bf-gd">${[0, 1, 2, 3, 4, 5, 6].map((d) => `<option value="${d}" ${d === (b.gestDays || 0) ? 'selected' : ''}>${d} ${d === 1 ? 'dia' : 'dias'}</option>`).join('')}</select>`)}
+      </div>
+      <p class="muted" style="margin-top:-4px">Nasceu antes de 37 semanas? O app usa a idade corrigida nas comparações. Se ainda não nasceu, informe a data prevista.</p>
+      <div class="two">
+        ${field('Peso ao nascer (kg)', `<input id="bf-bw" type="text" inputmode="decimal" placeholder="opcional" autocomplete="off">`)}
+        ${field('Comprimento ao nascer (cm)', `<input id="bf-bl" type="text" inputmode="decimal" placeholder="opcional" autocomplete="off">`)}
+      </div>
+    </div>`;
+}
+
+// Liga a foto e devolve a função que lê/valida o formulário (ou null se inválido)
+function bindBabyForm(b) {
+  let photo = b.photo;
+  const inner = () => (photo ? `<img src="${esc(photo)}" alt="Foto">` : esc((($('bf-name').value || 'B').trim().charAt(0) || 'B').toUpperCase()));
+  $('bf-photo-btn').innerHTML = inner();
+  $('bf-photo-btn').onclick = () => $('bf-photo').click();
+  $('bf-name').addEventListener('input', () => { if (!photo) $('bf-photo-btn').innerHTML = inner(); });
+  $('bf-photo').onchange = async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+    try { photo = await resizeImage(file); $('bf-photo-btn').innerHTML = inner(); }
+    catch (err) { toast('Não consegui ler essa imagem.'); }
+  };
+  $('bf-photo-remove').onclick = (e) => { e.preventDefault(); photo = null; $('bf-photo-btn').innerHTML = inner(); };
+  return () => {
+    const bw = parseWeightKg($('bf-bw').value), bl = parseNum($('bf-bl').value);
+    if (Number.isNaN(bw) || Number.isNaN(bl)) { toast('Use apenas números nos dados de nascimento.'); return null; }
+    if ((bw !== null && (bw < 0.3 || bw > 8)) || (bl !== null && (bl < 20 || bl > 65))) { toast('Peso ou comprimento ao nascer fora do esperado.'); return null; }
+    return {
+      name: $('bf-name').value.trim() || 'Bebê',
+      sex: $('bf-sex').value || null,
+      birthDate: $('bf-birth').value || b.birthDate,
+      gestWeeks: parseInt($('bf-gw').value, 10) || 40,
+      gestDays: parseInt($('bf-gd').value, 10) || 0,
+      photo, bw, bl,
+    };
+  };
+}
+
+// Peso/comprimento ao nascer viram a primeira medida do histórico (na data do nascimento)
+function applyBirthMeasure(b, bw, bl) {
+  if (bw === null && bl === null) return;
+  let rec = state.growth.find((g) => g.babyId === b.id && g.birth);
+  if (!rec) { rec = { id: uid(), babyId: b.id, birth: true, note: 'Ao nascer', at: Date.now(), weightKg: null, lengthCm: null, headCm: null }; state.growth.push(rec); }
+  rec.date = b.birthDate;
+  if (bw !== null) rec.weightKg = bw;
+  if (bl !== null) rec.lengthCm = bl;
+}
+
+function openBabyModal(id) {
+  const existing = id ? state.babies.find((x) => x.id === id) : null;
+  const b = existing || newBaby({ name: '', birthDate: dateStr(Date.now()) });
+  const ord = existing ? state.babies.indexOf(existing) + 1 : state.babies.length + 1;
+  openModal(`
+    <h3>${existing ? `Editar ${esc(babyName(existing))}` : `${ord}º bebê`}</h3>
+    <p class="lead">${existing ? 'Atualize os dados deste bebê.' : 'Gêmeos ou outro bebê? Cada um tem seus próprios registros, medidas e histórico.'}</p>
+    ${babyFormHtml(b)}
+    <div class="modal-actions">
+      <button id="btn-cancel-modal" class="btn ghost">Cancelar</button>
+      <button id="bf-save" class="btn fox">${existing ? 'Salvar' : 'Adicionar bebê'}</button>
+    </div>
+    ${existing && state.babies.length > 1 ? '<button id="bf-delete" class="btn ghost block" style="margin-top:12px;color:var(--danger)">Excluir este bebê e todos os registros dele</button>' : ''}`);
+  const read = bindBabyForm(b);
+  $('btn-cancel-modal').onclick = closeModal;
+  $('bf-save').onclick = () => {
+    const v = read();
+    if (!v) return;
+    const { bw, bl, ...fields } = v;
+    let target = existing;
+    if (existing) Object.assign(existing, fields);
+    else { target = newBaby(fields); state.babies.push(target); state.activeBabyId = target.id; }
+    applyBirthMeasure(target, bw, bl);
+    save(); closeModal(); renderAll(); toast(existing ? 'Bebê atualizado!' : `${babyName(target)} adicionado 💛`);
+  };
+  const del = $('bf-delete');
+  if (del) del.onclick = () => confirmModal(`Excluir ${esc(babyName(existing))}?`,
+    'Todos os registros desse bebê (mamadas, sono, fraldas, medidas, alergias e doenças) serão apagados. Essa ação não pode ser desfeita.', 'Excluir tudo', () => {
+      state.babies = state.babies.filter((x) => x.id !== existing.id);
+      ['events', 'growth', 'health'].forEach((k) => { state[k] = state[k].filter((x) => x.babyId !== existing.id); });
+      delete state.activeFeeds[existing.id]; delete state.activeSleeps[existing.id];
+      if (state.activeBabyId === existing.id) state.activeBabyId = state.babies[0].id;
+      save(); renderAll(); toast('Bebê excluído');
+    });
+}
+
+// Última medida (para o relatório)
+function growthSummaryText() {
+  const b = curBaby();
+  const parts = Object.keys(METRICS).map((k) => {
+    const last = growthSeries(b, k).pop();
+    if (!last) return null;
+    const a = assess(b, k, last[METRICS[k].key], last.date);
+    return `${METRICS[k].label.replace('Perímetro cefálico', 'Cabeça')} ${fmtMetricValue(k, last[METRICS[k].key])} (${fmtDateBR(last.date)}${a.cls ? ` · ${a.cls.label.toLowerCase()}` : ''})`;
+  }).filter(Boolean);
+  const active = babyHealth().filter((h) => !h.endDate).map((h) => h.name);
+  const lines = [];
+  if (parts.length) lines.push(`📏 ${parts.join(' · ')}`);
+  if (active.length) lines.push(`⚠️ Em acompanhamento: ${active.join(', ')}`);
+  return lines;
 }
 
 // ==========================================================
@@ -1084,21 +1814,20 @@ function openConsentModal() {
 }
 
 function openProfileModal() {
-  let pendingPhoto = state.babyPhoto;
-  const photoInner = () => (pendingPhoto ? `<img src="${esc(pendingPhoto)}" alt="Foto">` : esc((state.babyName || 'B').charAt(0).toUpperCase()));
+  const b = curBaby();
   openModal(`
     <h3>Perfil &amp; nuvem</h3>
-    <p class="lead">Dados do bebê e sua conta.</p>
-    <div class="photo-row">
-      <button id="pf-photo-btn" class="photo-btn" aria-label="Escolher foto">${photoInner()}</button>
-      <input id="pf-photo" type="file" accept="image/*" hidden>
-      <span class="muted">Toque para escolher uma foto.<br><a href="#" id="pf-photo-remove" style="color:var(--fox-dark)">Remover foto</a></span>
+    <p class="lead">Seus bebês e sua conta.</p>
+    <div class="section-title">Bebês</div>
+    <div class="baby-list">
+      ${state.babies.map((x, i) => `
+        <button class="baby-row${x.id === b.id ? ' is-active' : ''}" data-edit-baby="${esc(x.id)}">
+          <span class="avatar">${x.photo ? `<img src="${esc(x.photo)}" alt="">` : esc(babyName(x).charAt(0).toUpperCase())}</span>
+          <span class="baby-row-text"><b>${state.babies.length > 1 ? `${i + 1}º · ` : ''}${esc(babyName(x))}</b><small>${esc(babyAgeLabel(x.birthDate))}${isPreterm(x) ? ` · ${termLabel(gestAtBirth(x))}` : ''}</small></span>
+          <span class="muted">Editar</span>
+        </button>`).join('')}
     </div>
-    <div class="fields">
-      ${field('Nome do bebê', `<input id="pf-name" type="text" maxlength="30" value="${esc(state.babyName)}" autocomplete="off">`)}
-      ${field('Data de nascimento', `<input id="pf-birth" type="date" value="${esc(state.babyBirthDate)}" max="${dateStr(Date.now())}">`)}
-    </div>
-    <button id="pf-save" class="btn fox block">Salvar perfil</button>
+    <button id="pf-add-baby" class="btn fox block" style="margin-top:10px">+ Adicionar bebê (gêmeos?)</button>
 
     <hr class="divider">
     <div class="section-title">Conta Google &amp; nuvem</div>
@@ -1116,20 +1845,8 @@ function openProfileModal() {
   refreshCloudSection();
 
   $('btn-close-profile').onclick = closeModal;
-  $('pf-photo-btn').onclick = () => $('pf-photo').click();
-  $('pf-photo').onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    try { pendingPhoto = await resizeImage(file); $('pf-photo-btn').innerHTML = photoInner(); }
-    catch (err) { toast('Não consegui ler essa imagem.'); }
-  };
-  $('pf-photo-remove').onclick = (e) => { e.preventDefault(); pendingPhoto = null; $('pf-photo-btn').innerHTML = photoInner(); };
-  $('pf-save').onclick = () => {
-    state.babyName = $('pf-name').value.trim() || 'Bebê';
-    state.babyBirthDate = $('pf-birth').value || state.babyBirthDate;
-    state.babyPhoto = pendingPhoto;
-    save(); closeModal(); renderAll(); toast('Perfil salvo!');
-  };
+  $('pf-add-baby').onclick = () => openBabyModal(null);
+  document.querySelectorAll('[data-edit-baby]').forEach((x) => { x.onclick = () => openBabyModal(x.dataset.editBaby); });
 
   $('btn-export').onclick = () => {
     const out = {};
@@ -1149,7 +1866,7 @@ function openProfileModal() {
       const data = JSON.parse(await file.text());
       if (!Array.isArray(data.events)) throw new Error('formato');
       if (!confirm('Importar este backup e substituir os dados atuais deste aparelho?')) return;
-      SYNC_FIELDS.forEach((k) => { if (data[k] !== undefined) state[k] = data[k]; });
+      Object.assign(state, normalizeData(data));
       save(); closeModal(); renderAll(); toast('Backup importado!');
     } catch (err) { toast('Arquivo de backup inválido.'); }
   };
@@ -1171,7 +1888,7 @@ function bindUI() {
   });
 
   document.querySelectorAll('.seg-btn').forEach((b) => {
-    b.onclick = () => { if (state.activeFeed) return; ui.side = b.dataset.feedSide; renderFeedCard(); };
+    b.onclick = () => { if (curFeed()) return; ui.side = b.dataset.feedSide; renderFeedCard(); };
   });
   $('btn-feed-start').onclick = startFeed;
   $('btn-feed-pause').onclick = togglePauseFeed;
@@ -1218,7 +1935,7 @@ function bindUI() {
 function init() {
   applyTheme();
   // sugere o lado oposto ao da última mamada no peito
-  const last = state.events.filter((e) => e.type === 'feed' && e.detail !== 'Mamadeira').sort((a, b) => b.startTime - a.startTime)[0];
+  const last = babyEvents().filter((e) => e.type === 'feed' && e.detail !== 'Mamadeira').sort((a, b) => b.startTime - a.startTime)[0];
   if (last) ui.side = last.detail === 'Peito Esquerdo' ? 'Peito Direito' : 'Peito Esquerdo';
   bindUI();
   renderAll();

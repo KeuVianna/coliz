@@ -16,6 +16,7 @@
 
   <link rel="stylesheet" href="style.css" />
   <script src="firebase-config.js"></script>
+  <script src="who-data.js"></script>
 </head>
 <body>
   <noscript><p style="padding:24px">O Coliz precisa de JavaScript para funcionar.</p></noscript>
@@ -45,6 +46,8 @@
           </button>
         </div>
       </div>
+
+      <div id="baby-switcher" class="baby-switcher" role="group" aria-label="Escolher bebê"></div>
 
       <div class="clockbar">
         <span class="pulse-dot" aria-hidden="true"></span>
@@ -237,6 +240,11 @@
         </article>
       </section>
 
+      <!-- ABA: CRESCIMENTO -->
+      <section id="tab-growth" class="tab" hidden>
+        <div id="growth-root"></div>
+      </section>
+
       <!-- ABA: RELATÓRIO -->
       <section id="tab-report" class="tab" hidden>
         <div class="section-head column">
@@ -271,6 +279,10 @@
       <button class="nav-btn" data-tab="analysis">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
         <span>Análise</span>
+      </button>
+      <button class="nav-btn" data-tab="growth">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17l5-5 4 4 8-9"/><path d="M15 7h5v5"/></svg>
+        <span>Crescimento</span>
       </button>
       <button class="nav-btn" data-tab="report">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 00-2 2v16a2 2 0 002 2h12a2 2 0 002-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h8"/></svg>

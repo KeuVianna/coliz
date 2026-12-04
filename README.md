@@ -1,7 +1,13 @@
 # Coliz — Monitor do Recém-Nascido
 
 Site estático (HTML + CSS + JS), sem build. Arquivos: `index.html`, `style.css`, `app.js`,
-`firebase-config.js`, `logo.svg`, `favicon.svg`, `manifest.webmanifest`, `firestore.rules`.
+`firebase-config.js`, `who-data.js`, `logo.svg`, `favicon.svg`, `manifest.webmanifest`, `firestore.rules`.
+
+## Bebês e crescimento
+- **Vários bebês (gêmeos):** botões 1º, 2º… no topo; cada um tem mamadas, sono, fraldas, medidas e histórico próprios. Água da mamãe é compartilhada.
+- **Aba Crescimento:** idade, idade gestacional ao nascer e hoje, idade corrigida (prematuros), comparação de peso/comprimento/perímetro cefálico com a referência da OMS (abaixo / na média / acima), curva, alergias e doenças.
+- **Histórico:** cada medida, alergia ou doença é uma nova atualização; nada anterior é apagado. O app compara datas e intervalos e sugere possíveis explicações conforme a idade.
+- `who-data.js`: parâmetros LMS da OMS (0–24 meses). Dados antigos (1 bebê) são migrados automaticamente, local e na nuvem.
 
 ## Como os dados são salvos
 - **Sem login:** tudo é salvo automaticamente no `localStorage` do aparelho.
